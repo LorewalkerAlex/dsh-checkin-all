@@ -7,5 +7,5 @@ if [[ $# != 2 || $1 != workbuddy || $2 != /* || -e $2 ]]; then
   exit 2
 fi
 mkdir -p -- "$2"
-cp --parents LICENSE package.json standalone/{daily,workbuddy}.mjs \
+cp --parents LICENSE package.json standalone/accounts.py standalone/{daily,workbuddy}.mjs \
   lib/{tz,lock,paths,checkin-secrets}.js lib/providers/{base,buddy,buddy-login,codearts-login}.js "$2/"
