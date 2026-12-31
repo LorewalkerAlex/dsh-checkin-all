@@ -10,7 +10,7 @@ import sys
 import syslog
 
 HERE = Path(__file__).resolve().parent
-CORE = HERE.parent if (HERE.parent / 'accounts.py').exists() else HERE.parents[1] / 'core' / 'standalone'
+CORE = HERE.parent if (HERE.parent / 'accounts.py').exists() else HERE.parent / 'core' / 'standalone'
 sys.path.insert(0, str(CORE))
 from accounts import Accounts, AccountError, lock, validate, write_private
 
