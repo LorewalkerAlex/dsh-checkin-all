@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pollScan } from './scan.mjs'
+import qrcode from 'qrcode-terminal'
+import { pollScan, validateScan } from './scan.mjs'
 import { authStorage, readAuth, saveAuth } from './storage.mjs'
 import { executeRole, GAMES, rolesFromBindings, sklandClient } from './provider.mjs'
 
@@ -27,9 +28,10 @@ async function login() {
   const storage = authStorage()
   const client = sklandClient(storage)
   const scan = await client.collections.hypergryph.generateScanLoginUrl()
-  const url = new URL(scan.scanUrl)
-  if (url.protocol !== 'https:') throw Error('unsafe scan URL')
-  process.stderr.write(`请使用森空岛 App 打开以下链接扫码并确认登录，链接请勿转发：\n${scan.scanUrl}\n`)
+  validateScan(scan)
+  process.stderr.write('请使用森空岛 App 扫描下方二维码并确认登录，二维码和备用深链请勿转发：\n')
+  qrcode.generate(scan.scanUrl, { small: true }, code => process.stderr.write(code + '\n'))
+  process.stderr.write(`${scan.scanUrl}\n`)
   const scanCode = await pollScan(client, scan.scanId)
   const oauth = await client.collections.hypergryph.getOAuthTokenByScanCode(scanCode)
   const grant = await client.collections.hypergryph.grantAuthorizeCode(oauth)
