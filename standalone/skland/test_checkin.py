@@ -72,6 +72,20 @@ class Checkin(unittest.TestCase):
             self.assertEqual(self.call(), 0)
         self.assertEqual(json.loads(output.getvalue()), {'accounts': []})
 
+    def test_status_prints_actual_checked_flags(self):
+        self.add()
+        result = {'roles': [
+            {'id': '000000000001', 'kind': 'arknights', 'outcome': 'status', 'checked': True},
+            {'id': '000000000002', 'kind': 'endfield', 'outcome': 'status', 'checked': False},
+        ]}
+        with patch.object(self.module, 'worker', return_value=result), \
+             patch.object(self.module.sys, 'argv', ['checkin.py', 'status']), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.call(), 0)
+        self.assertIn('今日已签', output.getvalue())
+        self.assertIn('今日未签', output.getvalue())
+        self.assertNotIn('查询失败', output.getvalue())
+
     def test_reauth_preserves_role_switches_and_rejects_account_mismatch(self):
         account = self.add()
         roles = self.module.read_roles(account)

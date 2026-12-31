@@ -265,7 +265,7 @@ def main():
             if not row['roles']:
                 print(row['alias'], '停用' if row['outcome'] == 'disabled' else '查询失败')
             for role in row['roles']:
-                labels = {'checked': '今日已签' if role.get('checked') else '今日未签', 'disabled': '停用',
+                labels = {'status': '今日已签' if role.get('checked') else '今日未签', 'disabled': '停用',
                           'needs_login': '需要重新登录'}
                 print(row['alias'], role['id'], GAME[role['kind']], labels.get(role['outcome'], '查询失败'))
         return int(any(row['outcome'] not in SUCCESS for row in rows))
