@@ -45,15 +45,8 @@ function attendanceOptions(role) {
 }
 
 function awardCount(role, receipt) {
-  if (role.gameId === 1) {
-    if (!Array.isArray(receipt?.awards)) return 0
-    return receipt.awards.reduce((sum, item) => sum + (Number.isSafeInteger(item?.count) ? item.count : 0), 0)
-  }
-  if (!Array.isArray(receipt?.awardIds)) return 0
-  return receipt.awardIds.reduce((sum, item) => {
-    const count = receipt.resourceInfoMap?.[item?.id]?.count
-    return sum + (Number.isSafeInteger(count) ? count : 0)
-  }, 0)
+  if (role.gameId === 1) return Array.isArray(receipt?.awards) ? receipt.awards.length : 0
+  return Array.isArray(receipt?.awardIds) ? receipt.awardIds.length : 0
 }
 
 export function makeProvider(client, role) {

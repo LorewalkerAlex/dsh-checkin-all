@@ -81,6 +81,17 @@ test('authorization is refreshed once and a real denial stays needs_login', asyn
   assert.equal(failure.calls.claims, 0)
 })
 
+test('receipts count award entries instead of adding unlike resource units', async () => {
+  const arknights = makeProvider({ collections: { game: { async attendance() {
+    return { awards: [{ count: 3000 }, { count: 3 }] }
+  } } } }, { gameId: 1, uid: 'ark' })
+  assert.equal((await arknights.claim()).awards, 2)
+  const endfield = makeProvider({ collections: { game: { async attendance() {
+    return { awardIds: [{ id: 'a' }], resourceInfoMap: { a: { count: 2000 } } }
+  } } } }, role)
+  assert.equal((await endfield.claim()).awards, 1)
+})
+
 test('bindings include both games and omit deleted or unsupported players', () => {
   const roles = rolesFromBindings({ list: [{ bindingList: [
     { gameId: 1, uid: 'ark', nickName: '博士', channelName: '官服' },
