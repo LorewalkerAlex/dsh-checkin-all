@@ -25,17 +25,33 @@ status 只查，run 可由 Node-RED 等外部调度器按需执行。每次输�
 
 ## 多账号
 
-可选的 `accounts.py` 供 Linux 下的 Python 3.10+ 登录和调度程序调用。每家服务使用一个私有根目录。原有单账号的 auth.json、续期锁和当日提交记录原地保留，别名为 main。新账号放在 accounts/别名/ 下。别名会在界面与提醒中展示，使用简短昵称，避免包含个人信息。授权程序先完成浏览器登录、取得稳定的 uid 并验证接口，再登记账号。
+`accounts.py` 供 Linux 下 Python 3.10+ 的授权与调度程序使用。沿用上游 `lib/providers/buddy.js` 的账号列表、独立显示名称和稳定标识，参考 `lib/checkin-secrets.js` 的加锁与原子写入。每家服务独占一个 0700 私有目录。私有 `accounts.json` 中的每项包含以下字段。
+
+| 字段 | 用途 |
+| --- | --- |
+| id | 随机生成的本地编号，关联执行结果与告警。不要改动或复用 |
+| name | 可修改的显示名称，未命名时为 null，界面显示本地编号 |
+| enabled | 是否参与定时任务 |
+| credentials | 相对于私有目录的凭据文件路径。新账号用 accounts/编号/auth.json，迁移时沿用原路径 |
+
+令牌、续期数据和供应商用户标识只保存在单独的 auth.json，配置和凭据均为 0600。授权程序获取并验证 uid 后再登记，同一 uid 不重复注册。显示名称不得用敏感信息，不用于选取存储目录或关联历史。
 
 ```python
-from accounts import Accounts
+from accounts import Accounts, lock
 
 accounts = Accounts(private_root)
-accounts.register("second", verified_auth, add=True)
-for alias in accounts.names():
-    if accounts.enabled(alias):
-        directory = accounts.directory(alias)
-        # 使用此目录作为该次子进程的 CHECKIN_HOME。每个别名分别记录执行结果。
+# 已有旧版数据时先单独执行一次 accounts.import_existing()，不覆盖已有配置。
+row = accounts.register(display_name, verified_auth)
+accounts.update(row.id, name=new_display_name)
+for entry in accounts.entries():
+    if entry.enabled:
+        directory = accounts.directory(entry)
+        with lock(directory / 'lock'):
+            current = accounts.resolve(entry.id)
+            if current.enabled:
+                run_provider(current.id, current.alias, directory)
 ```
 
-同一 uid 不得重复添加。add=False 仅更新同一账号，允许首次初始化 main。使用 set_enabled(alias, False) 暂停，不删除授权与签到记录。续期时持有对应目录的 lock 再调用 save，避免覆盖其他进程刚更新的令牌。账号目录隔离以同一受信任的本地服务用户为边界。用 `python3 -B -m unittest discover -s standalone -p test_accounts.py` 验证。
+上述示例中的 run_provider 由调用方实现。为每次调用单独设置 CHECKIN_HOME，使用 resolve 按编号或名称选择账号。无参数时只允许选中唯一账号。暂停用 update(row.id, enabled=False)。重新授权或续期时，在账号锁内用 save 写回，拒绝换成其他用户。更名不搬动凭据、锁和当日提交记录。读取错误或冲突会终止配置写入。
+
+测试命令为 `python3 -B -m unittest discover -s standalone -p test_accounts.py`。

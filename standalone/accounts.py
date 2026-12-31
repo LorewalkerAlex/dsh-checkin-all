@@ -1,14 +1,16 @@
-"""Local account directories shared by provider adapters (Linux, Python 3.10+)."""
+"""Private per-provider registry. Display names never select a filesystem path."""
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 from tempfile import NamedTemporaryFile
 
-# Aliases are also displayed in dashboards, logs and notifications.
 ALIAS = re.compile(r'[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,23}')
+LOCAL_ID = re.compile(r'[0-9a-f]{12}')
 
 
 class AccountError(Exception):
@@ -31,33 +33,97 @@ def lock(path):
         yield
 
 
+def write_private(path, data):
+    with NamedTemporaryFile('w', dir=path.parent, delete=False) as f:
+        try:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class Account:
+    id: str
+    name: str | None
+    enabled: bool
+    credentials: str
+
+    @property
+    def alias(self):
+        return self.name or self.id
+
+
 class Accounts:
-    """One root per provider. Keep the original single-account directory as main."""
     def __init__(self, root):
         self.root = Path(root)
-        self.extra = self.root / 'accounts'
+        self.config = self.root / 'accounts.json'
+        self.mutex = self.root / 'registration.lock'
 
-    def directory(self, name):
-        validate(name)
-        path = self.root if name == 'main' else self.extra / name
-        if self.extra.is_symlink() or path.is_symlink():
+    def directory(self, account):
+        # Accept only the original root file or one direct child of accounts/.
+        ref = account.credentials
+        if ref == 'auth.json':
+            return self.root
+        parts = ref.split('/')
+        if len(parts) != 3 or parts[0] != 'accounts' or parts[2] != 'auth.json':
+            raise AccountError('凭据路径无效')
+        base = self.root / 'accounts'
+        path = base / validate(parts[1])
+        if base.is_symlink() or path.is_symlink():
             raise AccountError('账号目录不能使用符号链接')
         return path
 
-    def names(self):
-        names = ['main'] if (self.root / 'auth.json').exists() else []
-        if self.extra.is_symlink():
-            raise AccountError('账号目录不能使用符号链接')
-        if self.extra.exists():
-            names.extend(sorted(p.name for p in self.extra.iterdir()
-                                if p.name != 'main' and ALIAS.fullmatch(p.name)
-                                and not p.is_symlink() and (p / 'auth.json').is_file()))
-        return names
+    def _validate(self, rows):
+        keys, paths = set(), set()
+        for row in rows:
+            if not LOCAL_ID.fullmatch(row.id) or type(row.enabled) is not bool:
+                raise AccountError('账号编号或开关无效')
+            if row.name is not None:
+                validate(row.name)
+            self.directory(row)
+            if keys.intersection((row.id, row.alias)) or row.credentials in paths:
+                raise AccountError('账号编号、别名或凭据引用重复')
+            keys.update((row.id, row.alias))
+            paths.add(row.credentials)
+        return rows
 
-    def read(self, name):
-        path = self.directory(name) / 'auth.json'
+    def entries(self):
+        if self.config.is_symlink():
+            raise AccountError('账号配置不能使用符号链接')
+        if not self.config.exists():
+            if (self.root/'auth.json').exists() or (self.root/'accounts').exists():
+                raise AccountError('缺少 accounts.json，请先导入或恢复账号配置')
+            return []
+        try:
+            doc = json.loads(self.config.read_text())
+            if set(doc) != {'accounts'} or not isinstance(doc['accounts'], list):
+                raise ValueError
+            return self._validate([Account(**item) for item in doc['accounts']])
+        except (OSError, AttributeError, TypeError, KeyError, ValueError):
+            raise AccountError('accounts.json 无法读取，原配置已保留') from None
+
+    def _write(self, rows):
+        write_private(self.config, {'accounts': [asdict(row) for row in self._validate(rows)]})
+
+    def resolve(self, key=None):
+        rows = self.entries()
+        if key is None:
+            if len(rows) == 1:
+                return rows[0]
+            raise AccountError('请指定账号别名或本地编号')
+        for row in rows:
+            if key in (row.id, row.alias):
+                return row
+        raise AccountError('账号不存在')
+
+    def read(self, row):
+        path = self.directory(row) / 'auth.json'
         if path.is_symlink() or not path.is_file():
-            raise AccountError('账号不存在')
+            raise AccountError('缺少账号授权文件')
         try:
             auth = json.loads(path.read_text())
             if not isinstance(auth, dict) or not auth.get('uid'):
@@ -66,50 +132,73 @@ class Accounts:
         except (OSError, ValueError):
             raise AccountError('账号授权文件异常') from None
 
-    def enabled(self, name):
-        return not (self.directory(name) / 'disabled').exists()
+    def update(self, key, *, name=None, enabled=None):
+        with lock(self.mutex):
+            rows = self.entries()
+            old = self.resolve(key)
+            with lock(self.directory(old) / 'lock'):
+                new = replace(old, name=validate(name) if name is not None else old.name,
+                              enabled=old.enabled if enabled is None else enabled)
+                rows[rows.index(old)] = new
+                self._write(rows)
+                return new
 
-    def set_enabled(self, name, enabled):
-        path = self.directory(name)
-        if name not in self.names():
-            raise AccountError('账号不存在')
-        with lock(path / 'lock'):
-            marker = path / 'disabled'
-            if enabled:
-                marker.unlink(missing_ok=True)
-            else:
-                marker.touch(mode=0o600)
+    def save(self, row, auth):
+        """Refresh under the account lock. Never replace a different provider identity."""
+        if self.read(row)['uid'] != auth.get('uid'):
+            raise AccountError('登录账号不符，原授权已保留')
+        write_private(self.directory(row) / 'auth.json', auth)
 
-    def save(self, name, auth):
-        """Caller holds the account lock. A refresh cannot reassign an alias."""
-        path = self.directory(name)
-        if (path / 'auth.json').exists() and self.read(name)['uid'] != auth['uid']:
-            raise AccountError('登录账号与别名不符，原授权已保留')
-        with NamedTemporaryFile('w', dir=path, delete=False) as f:
-            try:
-                json.dump(auth, f)
-                f.flush()
-                os.fsync(f.fileno())
-                os.replace(f.name, path / 'auth.json')
-            finally:
-                Path(f.name).unlink(missing_ok=True)
-
-    def register(self, name, auth, *, add):
-        path = self.directory(name)
+    def register(self, name, auth):
+        validate(name)
         if not auth.get('uid'):
             raise AccountError('未确认账号')
-        # Don't hold a lock during interactive login. Check again before committing.
-        with lock(self.root / 'registration.lock'):
-            names = self.names()
-            if add and name in names:
-                raise AccountError('别名已存在，请用 login 更新原账号')
-            if not add and name != 'main' and name not in names:
-                raise AccountError('新增账号请使用 add')
-            for other in names:
-                if other != name and self.read(other)['uid'] == auth['uid']:
-                    raise AccountError(f'该账号已登记为 {other}，没有重复添加')
-            if name != 'main':
-                self.extra.mkdir(mode=0o700, exist_ok=True)
-                path.mkdir(mode=0o700, exist_ok=True)
-            with lock(path / 'lock'):
-                self.save(name, auth)
+        with lock(self.mutex):
+            rows = self.entries()
+            for other in rows:
+                if self.read(other)['uid'] == auth['uid']:
+                    raise AccountError(f'该账号已登记为 {other.alias}，没有重复添加')
+            key = secrets.token_hex(6)
+            row = Account(key, name, True, f'accounts/{key}/auth.json')
+            self._validate(rows + [row])
+            path = self.directory(row)
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            path.mkdir(mode=0o700)
+            try:
+                write_private(path / 'auth.json', auth)
+                self._write(rows + [row])
+            except Exception:
+                (path / 'auth.json').unlink(missing_ok=True)
+                path.rmdir()
+                if not rows and not any(path.parent.iterdir()):
+                    path.parent.rmdir()
+                raise
+            return row
+
+    def import_existing(self):
+        """Explicit one-time import. Preserve credentials, locks and check-in journals in place."""
+        with lock(self.mutex):
+            if self.config.exists() or self.config.is_symlink():
+                raise AccountError('已有账号配置，拒绝覆盖')
+            base = self.root / 'accounts'
+            if base.is_symlink():
+                raise AccountError('账号目录不能使用符号链接')
+            folders = [self.root] + (sorted(base.iterdir()) if base.exists() else [])
+            rows, users = [], set()
+            for path in folders:
+                if path.is_symlink():
+                    raise AccountError('账号目录不能使用符号链接')
+                if not (path / 'auth.json').is_file():
+                    continue
+                name = None if path == self.root else validate(path.name)
+                ref = str((path / 'auth.json').relative_to(self.root))
+                row = Account(secrets.token_hex(6), name, not (path / 'disabled').exists(), ref)
+                uid = self.read(row)['uid']
+                if uid in users:
+                    raise AccountError('存在重复账号，未导入')
+                users.add(uid)
+                rows.append(row)
+            if not rows:
+                raise AccountError('没有可导入的账号')
+            self._write(rows)
+            return rows
