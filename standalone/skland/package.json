@@ -1,0 +1,8 @@
+{
+  "name": "skland-standalone-checkin",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "skland-kit": "0.3.5"
+  }
+}

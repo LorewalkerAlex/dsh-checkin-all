@@ -1,0 +1,57 @@
+[
+  {
+    "id": "e233000000000001",
+    "type": "tab",
+    "label": "森空岛 · 每日签到",
+    "disabled": false,
+    "info": "明日方舟和终末地逐账号、逐角色签到。无账号时空跑；执行记录只含本地编号、名称、游戏类型和结果。"
+  },
+  {
+    "id": "e233000000000002",
+    "z": "e233000000000001",
+    "type": "inject",
+    "name": "每天 18:10 北京时间",
+    "props": [{"p": "payload"}],
+    "payload": "",
+    "payloadType": "date",
+    "repeat": "",
+    "crontab": "10 18 * * *",
+    "once": false,
+    "wires": [["e233000000000003"]]
+  },
+  {
+    "id": "e233000000000003",
+    "z": "e233000000000001",
+    "type": "exec",
+    "name": "查询、按需领取并复查",
+    "command": "ssh -i /data/.ssh/login_watch -o UserKnownHostsFile=/data/.ssh/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 login-watch@172.31.0.1 skland-checkin",
+    "addpay": false,
+    "append": "",
+    "useSpawn": "false",
+    "timer": "255",
+    "oldrc": "false",
+    "winHide": false,
+    "wires": [["e233000000000004"], [], []]
+  },
+  {
+    "id": "e233000000000004",
+    "z": "e233000000000001",
+    "type": "function",
+    "name": "逐账号逐角色确认",
+    "func": "let result = {};\ntry { result = JSON.parse(msg.payload) || {}; } catch {}\nconst accounts = Array.isArray(result.accounts) ? result.accounts : [];\nconst success = ['claimed','already_claimed','disabled'];\nconst valid = accounts.every(a => Array.isArray(a.roles) && a.roles.every(r => success.includes(r.outcome)));\nconst ok = msg.rc?.code === 0 && result.state === 'checked' && valid;\nconst active = accounts.filter(a => a.outcome !== 'disabled');\nconst roles = active.flatMap(a => a.roles).filter(r => r.outcome !== 'disabled');\nconst passed = roles.filter(r => ['claimed','already_claimed'].includes(r.outcome)).length;\nconst item = {at:new Date().toISOString(), ok, accounts};\nflow.set('lastCheckin',item,'loginWatch');\nconst text = !accounts.length ? '尚未登记账号' : !roles.length ? '账号或角色均停用' : '已签 ' + passed + '/' + roles.length;\nnode.status({fill:ok?(roles.length?'green':'grey'):'red',shape:'dot',text});\nif (!ok) node.warn('森空岛 ' + text + '，有角色未确认');\nreturn {payload:item};",
+    "outputs": 1
+  },
+  {
+    "id": "e233000000000005",
+    "z": "e233000000000001",
+    "type": "debug",
+    "name": "执行结果",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "wires": []
+  }
+]
